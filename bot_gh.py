@@ -219,11 +219,12 @@ def check():
 
 
 async def safe_click(locator, timeout=15000):
-    await locator.scroll_into_view_if_needed(timeout=timeout)
+    target = locator.first
+    await target.scroll_into_view_if_needed(timeout=timeout)
     try:
-        await locator.click(timeout=timeout)
+        await target.click(timeout=timeout)
     except Exception:
-        await locator.click(force=True, timeout=10000)
+        await target.click(force=True, timeout=10000)
 
 
 async def run_booking(nid, pw, mode):
@@ -240,10 +241,10 @@ async def run_booking(nid, pw, mode):
             await page.get_by_placeholder("الرقم القومي").fill(nid)
             await page.get_by_placeholder("كلمة المرور").fill(pw)
 
-            login_btn = page.locator(
-                "button:has-text('تسجيل الدخول'), "
-                "input[type='submit'][value*='تسجيل الدخول'], "
-                "input[type='button'][value*='تسجيل الدخول']"
+            login_btn = (
+                page.locator("button", has_text="تسجيل الدخول")
+                .or_(page.locator("input[type='submit'][value*='تسجيل الدخول']"))
+                .or_(page.locator("input[type='button'][value*='تسجيل الدخول']"))
             ).last
             await safe_click(login_btn)
             await page.wait_for_load_state("networkidle")
@@ -259,12 +260,13 @@ async def run_booking(nid, pw, mode):
                     box = boxes.nth(i)
                     if not await box.is_checked():
                         await box.check()
-                save_btn = page.locator(
-                    "button:has-text('تسجيل الحجز'), "
-                    "input[type='submit'][value*='تسجيل الحجز'], "
-                    "input[type='button'][value*='تسجيل الحجز'], "
-                    "a:has-text('تسجيل الحجز'), "
-                    "text=تسجيل الحجز"
+
+                save_btn = (
+                    page.locator("button", has_text="تسجيل الحجز")
+                    .or_(page.locator("input[type='submit'][value*='تسجيل الحجز']"))
+                    .or_(page.locator("input[type='button'][value*='تسجيل الحجز']"))
+                    .or_(page.locator("a", has_text="تسجيل الحجز"))
+                    .or_(page.get_by_text("تسجيل الحجز", exact=True))
                 ).last
                 await safe_click(save_btn)
                 await page.wait_for_load_state("networkidle")
@@ -272,11 +274,11 @@ async def run_booking(nid, pw, mode):
             await safe_click(page.get_by_text("طباعة إيصال الحجز").first)
             await page.wait_for_load_state("networkidle")
 
-            print_tomorrow = page.locator(
-                "button:has-text('طباعة إيصال الغد'), "
-                "a:has-text('طباعة إيصال الغد'), "
-                "input[value*='طباعة إيصال الغد'], "
-                "text=طباعة إيصال الغد"
+            print_tomorrow = (
+                page.locator("button", has_text="طباعة إيصال الغد")
+                .or_(page.locator("a", has_text="طباعة إيصال الغد"))
+                .or_(page.locator("input[value*='طباعة إيصال الغد']"))
+                .or_(page.get_by_text("طباعة إيصال الغد"))
             ).first
 
             pages_before = len(ctx.pages)
@@ -330,3 +332,4 @@ def run():
 
 if __name__ == "__main__":
     check() if sys.argv[1] == "check" else run()
+                    
