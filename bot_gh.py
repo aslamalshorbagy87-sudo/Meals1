@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 import requests
@@ -48,7 +49,7 @@ HELP = (
     "• اطبع ← يطبع إيصال الغد بس\n"
     "• تغيير ← لتغيير الرقم القومي أو كلمة المرور\n"
     "• مسح ← يمسح بياناتك\n\n"
-    "⚡ تم تحسين السرعة؛ لو شغال على GitHub Actions تأكد من تقليل فواصل الـ cron."
+    "⚡ الرد على الأزرار والرسائل سريع؛ وتنفيذ الحجز بيبدأ فوراً أول ما يوصلك طلب."
 )
 
 ASK = (
@@ -174,78 +175,94 @@ def handle_action(action, chat, user, store, jobs):
 
 def check():
     store, sha = load_store()
-    updates = tg("getUpdates", timeout=0, allowed_updates=["message", "callback_query"]).get("result", [])
-    jobs, changed, last = {}, False, None
+    jobs = {}
+    last = None
+    start_time = time.time()
 
-    for u in updates:
-        last = u["update_id"]
+    while time.time() - start_time < 240:
+        updates = tg(
+            "getUpdates",
+            offset=(last + 1) if last is not None else None,
+            timeout=20,
+            allowed_updates=["message", "callback_query"],
+        ).get("result", [])
 
-        cq = u.get("callback_query")
-        if cq:
-            tg("answerCallbackQuery", callback_query_id=cq["id"])
-            msg = cq.get("message") or {}
-            if msg.get("chat", {}).get("type") != "private":
+        changed = False
+        for u in updates:
+            last = u["update_id"]
+
+            cq = u.get("callback_query")
+            if cq:
+                tg("answerCallbackQuery", callback_query_id=cq["id"])
+                msg = cq.get("message") or {}
+                if msg.get("chat", {}).get("type") != "private":
+                    continue
+                chat = str(msg["chat"]["id"])
+                data = cq.get("data", "")
+                user = store.get(chat, {})
+                if data.startswith("act:"):
+                    action = data.split(":", 1)[1]
+                    if handle_action(action, chat, user, store, jobs):
+                        changed = True
                 continue
-            chat = str(msg["chat"]["id"])
-            data = cq.get("data", "")
+
+            m = u.get("message")
+            if not m or m.get("chat", {}).get("type") != "private":
+                continue
+            chat = str(m["chat"]["id"])
+            raw_text = (m.get("text") or "").strip()
+            text = normalize_ar(raw_text)
+            lines = [l.strip() for l in raw_text.splitlines() if l.strip()]
             user = store.get(chat, {})
-            if data.startswith("act:"):
-                action = data.split(":", 1)[1]
-                if handle_action(action, chat, user, store, jobs):
+
+            if len(lines) == 2 and user.get("pending"):
+                if re.fullmatch(r"\d{14}", lines[0]):
+                    tg("deleteMessage", chat_id=chat, message_id=m["message_id"])
+                    pending = user.pop("pending")
+                    store[chat] = {
+                        **user,
+                        "id": lines[0],
+                        "pw": lines[1],
+                    }
                     changed = True
-            continue
-
-        m = u.get("message")
-        if not m or m.get("chat", {}).get("type") != "private":
-            continue
-        chat = str(m["chat"]["id"])
-        raw_text = (m.get("text") or "").strip()
-        text = normalize_ar(raw_text)
-        lines = [l.strip() for l in raw_text.splitlines() if l.strip()]
-        user = store.get(chat, {})
-
-        if len(lines) == 2 and user.get("pending"):
-            if re.fullmatch(r"\d{14}", lines[0]):
-                tg("deleteMessage", chat_id=chat, message_id=m["message_id"])
-                pending = user.pop("pending")
-                store[chat] = {
-                    **user,
-                    "id": lines[0],
-                    "pw": lines[1],
-                }
-                changed = True
-                if pending in ("book", "print", "auto_book"):
-                    if pending == "auto_book":
-                        store[chat]["auto_book"] = True
-                    jobs[chat] = pending
-                    typing(chat, "upload_photo")
-                    say(chat, "✅ اتحفظت بياناتك وجاري التنفيذ دلوقتي.")
+                    if pending in ("book", "print", "auto_book"):
+                        if pending == "auto_book":
+                            store[chat]["auto_book"] = True
+                        jobs[chat] = pending
+                        typing(chat, "upload_photo")
+                        say(chat, "✅ اتحفظت بياناتك وجاري التنفيذ دلوقتي.")
+                    else:
+                        say(chat, "✅ اتحفظت. اختار من الأزرار:")
                 else:
-                    say(chat, "✅ اتحفظت. اختار من الأزرار:")
-            else:
-                say(chat, "الرقم القومي لازم يكون 14 رقم. جرب تاني.", with_buttons=False)
-            continue
+                    say(chat, "الرقم القومي لازم يكون 14 رقم. جرب تاني.", with_buttons=False)
+                continue
 
-        if "الغاء حجز" in text:
-            if handle_action("stop_auto", chat, user, store, jobs):
-                changed = True
-        elif "حجز يومي" in text or "احجز كل يوم" in text:
-            if handle_action("auto_book", chat, user, store, jobs):
-                changed = True
-        elif "احجز" in text:
-            if handle_action("book", chat, user, store, jobs):
-                changed = True
-        elif "اطبع" in text:
-            if handle_action("print", chat, user, store, jobs):
-                changed = True
-        elif "تغيير" in text:
-            if handle_action("change", chat, user, store, jobs):
-                changed = True
-        elif "مسح" in text:
-            if handle_action("delete", chat, user, store, jobs):
-                changed = True
-        else:
-            say(chat, HELP)
+            if "الغاء حجز" in text:
+                if handle_action("stop_auto", chat, user, store, jobs):
+                    changed = True
+            elif "حجز يومي" in text or "احجز كل يوم" in text:
+                if handle_action("auto_book", chat, user, store, jobs):
+                    changed = True
+            elif "احجز" in text:
+                if handle_action("book", chat, user, store, jobs):
+                    changed = True
+            elif "اطبع" in text:
+                if handle_action("print", chat, user, store, jobs):
+                    changed = True
+            elif "تغيير" in text:
+                if handle_action("change", chat, user, store, jobs):
+                    changed = True
+            elif "مسح" in text:
+                if handle_action("delete", chat, user, store, jobs):
+                    changed = True
+            else:
+                say(chat, HELP)
+
+        if changed:
+            sha = save_store(store, sha)
+
+        if jobs:
+            break
 
     today = today_str()
     for chat, user in store.items():
@@ -253,8 +270,6 @@ def check():
             if chat not in jobs:
                 jobs[chat] = "auto_book"
 
-    if changed:
-        save_store(store, sha)
     if last is not None:
         tg("getUpdates", offset=last + 1, timeout=0)
 
@@ -277,7 +292,6 @@ async def safe_click(locator, timeout=8000):
 
 
 async def _route_block_heavy_assets(route):
-    # نسد الصور والخطوط الثقيلة أثناء التنقل والحجز لتسريع التحميل
     if route.request.resource_type in ("image", "media", "font"):
         await route.abort()
     else:
@@ -292,7 +306,6 @@ async def run_booking(browser, nid, pw, mode):
     page = await ctx.new_page()
     page.set_default_timeout(12000)
 
-    # حجب الموارد الثقيلة مبدئياً ثم السماح بالصور في صفحة الإيصال فقط
     await page.route("**/*", _route_block_heavy_assets)
 
     try:
@@ -327,7 +340,6 @@ async def run_booking(browser, nid, pw, mode):
             await safe_click(save_btn)
             await page.wait_for_timeout(400)
 
-        # السماح بتحميل الصور قبل فتح إيصال الغد لضمان ظهور الباركود/الختم/الصورة إن وجدت
         await page.unroute("**/*")
 
         await safe_click(page.get_by_text("طباعة إيصال الحجز").first)
@@ -434,4 +446,3 @@ def run():
 
 if __name__ == "__main__":
     check() if (len(sys.argv) > 1 and sys.argv[1] == "check") else run()
-        
