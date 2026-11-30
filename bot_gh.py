@@ -234,9 +234,9 @@ async def run_booking(nid, pw, mode):
         ctx = await browser.new_context(viewport={"width": 480, "height": 900},
                                         device_scale_factor=2)
         page = await ctx.new_page()
-        page.set_default_timeout(20000)
+        page.set_default_timeout(25000)
         try:
-            await page.goto(os.environ["LOGIN_URL"])
+            await page.goto(os.environ["LOGIN_URL"], wait_until="domcontentloaded")
             await page.get_by_placeholder("الرقم القومي").fill(nid)
             await page.get_by_placeholder("كلمة المرور").fill(pw)
 
@@ -246,27 +246,41 @@ async def run_booking(nid, pw, mode):
                 "input[type='button'][value*='تسجيل الدخول']"
             ).last
             await login_btn.click()
-            await page.wait_for_load_state("networkidle")
-
-            if await page.get_by_text("تسجيل الخروج").count() == 0:
-                return None  # بيانات غلط
+            await page.wait_for_load_state("domcontentloaded")
+            await page.get_by_text("تسجيل الخروج").wait_for(state="visible", timeout=20000)
 
             if mode in ("book", "auto_book"):
                 await page.get_by_text("حجز الوجبات").first.click()
-                await page.wait_for_load_state("networkidle")
+                await page.wait_for_load_state("domcontentloaded")
                 boxes = page.locator("input[type=checkbox]")
                 for i in range(await boxes.count()):
                     await boxes.nth(i).check()
-                await page.get_by_role("button", name="تسجيل الحجز", exact=True).click()
-                await page.wait_for_load_state("networkidle")
+                save_btn = page.locator(
+                    "button:has-text('تسجيل الحجز'), "
+                    "input[type='submit'][value*='تسجيل الحجز'], "
+                    "input[type='button'][value*='تسجيل الحجز'], "
+                    "a:has-text('تسجيل الحجز')"
+                ).first
+                await save_btn.click()
+                await page.wait_for_load_state("domcontentloaded")
 
             await page.get_by_text("طباعة إيصال الحجز").first.click()
-            await page.wait_for_load_state("networkidle")
-            await page.get_by_text("طباعة إيصال الغد").click()
+            await page.wait_for_load_state("domcontentloaded")
+
+            print_tomorrow = page.locator(
+                "button:has-text('طباعة إيصال الغد'), "
+                "a:has-text('طباعة إيصال الغد'), "
+                "input[value*='طباعة إيصال الغد'], "
+                "text=طباعة إيصال الغد"
+            ).first
+            await print_tomorrow.wait_for(state="visible", timeout=20000)
+
+            pages_before = len(ctx.pages)
+            await print_tomorrow.click()
             await page.wait_for_timeout(2000)
 
-            last = ctx.pages[-1]
-            await last.wait_for_load_state("networkidle")
+            last = ctx.pages[-1] if len(ctx.pages) > pages_before else page
+            await last.wait_for_load_state("domcontentloaded")
             try:
                 await last.wait_for_function(
                     "Array.from(document.images).every(i => i.complete)", timeout=10000)
@@ -312,4 +326,4 @@ def run():
 
 if __name__ == "__main__":
     check() if sys.argv[1] == "check" else run()
-            
+                
