@@ -97,7 +97,7 @@ def check():
             act = "book" if "احجز" in text else "print"
             if user.get("id"):
                 jobs[chat] = act
-                say(chat, "تمام ✅ في الدور، هيجيلك الإيصال قريب.")
+                say(chat, "تمام ✅ في الدور، هيجيلك الإيصال قريب ،استغل الوقت يا صديقي وصلِّ على النبي")
             else:
                 store[chat] = {"pending": act}
                 changed = True
@@ -158,7 +158,7 @@ async def run_booking(nid, pw, mode):
                 boxes = page.locator("input[type=checkbox]")
                 for i in range(await boxes.count()):
                     await boxes.nth(i).check()
-                await page.get_by_text("تسجيل الحجز").click()
+                await page.get_by_role("button", name="تسجيل الحجز", exact=True).click()
                 await page.wait_for_load_state("networkidle")
 
             await page.get_by_text("طباعة إيصال الحجز").first.click()
@@ -202,4 +202,4 @@ def run():
 
 if __name__ == "__main__":
     check() if sys.argv[1] == "check" else run()
-            
+    
