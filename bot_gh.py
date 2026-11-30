@@ -19,7 +19,24 @@ FERNET = Fernet(base64.urlsafe_b64encode(
 
 CAIRO_TZ = timezone(timedelta(hours=2))
 
-HELP = ("أهلاً 👋 ابعتلي:\n"
+KEYBOARD = {
+    "inline_keyboard": [
+        [
+            {"text": "🍽 احجز", "callback_data": "act:book"},
+            {"text": "🔁 حجز يومي", "callback_data": "act:auto_book"},
+        ],
+        [
+            {"text": "🧾 اطبع", "callback_data": "act:print"},
+            {"text": "🛑 الغاء حجز", "callback_data": "act:stop_auto"},
+        ],
+        [
+            {"text": "🔑 تغيير", "callback_data": "act:change"},
+            {"text": "🗑 مسح", "callback_data": "act:delete"},
+        ],
+    ]
+}
+
+HELP = ("أهلاً 👋 اختار من الأزرار أو ابعتلي:\n"
         "• احجز ← يحجز الإفطار والغداء والعشاء لبكرة ويبعتلك سكرين شوت الإيصال\n"
         "• حجز يومي ← يحجزلك ويبعتلك الإيصال كل يوم تلقائياً لحد ما تبعت: الغاء حجز\n"
         "• الغاء حجز ← يوقف الحجز اليومي التلقائي\n"
@@ -37,8 +54,11 @@ def tg(method, **kw):
     return requests.post(f"{API}/{method}", data=kw, timeout=60).json()
 
 
-def say(chat, text):
-    tg("sendMessage", chat_id=chat, text=text)
+def say(chat, text, with_buttons=True):
+    payload = {"chat_id": chat, "text": text}
+    if with_buttons:
+        payload["reply_markup"] = json.dumps(KEYBOARD)
+    tg("sendMessage", **payload)
 
 
 # ---------- تخزين مشفر في ريبو Private ----------
@@ -71,7 +91,44 @@ def today_str():
     return datetime.now(CAIRO_TZ).strftime("%Y-%m-%d")
 
 
-# ---------- الخطوة 1: قراءة الرسائل ----------
+def handle_action(action, chat, user, store, jobs):
+    changed = False
+
+    if action == "stop_auto":
+        store[chat] = {**user, "auto_book": False}
+        changed = True
+        say(chat, "🛑 تم إيقاف الحجز اليومي التلقائي. لو حبيت ترجعه اضغط: حجز يومي")
+    elif action == "auto_book":
+        if user.get("id"):
+            store[chat] = {**user, "auto_book": True}
+            changed = True
+            jobs[chat] = "auto_book"
+            say(chat, "🔁 تمام ✅ تم تفعيل الحجز اليومي التلقائي، وهبدأ أحجزلك وابعتلك الإيصال دلوقتي.")
+        else:
+            store[chat] = {**user, "pending": "auto_book"}
+            changed = True
+            say(chat, ASK, with_buttons=False)
+    elif action in ("book", "print"):
+        if user.get("id"):
+            jobs[chat] = action
+            say(chat, "تمام ✅ في الدور، هيجيلك الإيصال قريب ،استغل الوقت يا صديقي وصلِّ على النبي")
+        else:
+            store[chat] = {**user, "pending": action}
+            changed = True
+            say(chat, ASK, with_buttons=False)
+    elif action == "change":
+        store[chat] = {**user, "pending": "change"}
+        changed = True
+        say(chat, ASK, with_buttons=False)
+    elif action == "delete":
+        store.pop(chat, None)
+        changed = True
+        say(chat, "🗑 اتمسحت بياناتك.")
+
+    return changed
+
+
+# ---------- الخطوة 1: قراءة الرسائل والأزرار ----------
 def check():
     store, sha = load_store()
     updates = tg("getUpdates", timeout=0).get("result", [])
@@ -79,6 +136,24 @@ def check():
 
     for u in updates:
         last = u["update_id"]
+
+        # ضغط على زر (Callback Query)
+        cq = u.get("callback_query")
+        if cq:
+            tg("answerCallbackQuery", callback_query_id=cq["id"])
+            msg = cq.get("message") or {}
+            if msg.get("chat", {}).get("type") != "private":
+                continue
+            chat = str(msg["chat"]["id"])
+            data = cq.get("data", "")
+            user = store.get(chat, {})
+            if data.startswith("act:"):
+                action = data.split(":", 1)[1]
+                if handle_action(action, chat, user, store, jobs):
+                    changed = True
+            continue
+
+        # رسالة نصية عادية
         m = u.get("message")
         if not m or m.get("chat", {}).get("type") != "private":
             continue
@@ -102,43 +177,31 @@ def check():
                     if pending == "auto_book":
                         store[chat]["auto_book"] = True
                     jobs[chat] = pending
+                    say(chat, "✅ اتحفظت بياناتك وجاري التنفيذ دلوقتي.")
                 else:
-                    say(chat, "✅ اتحفظت. ابعت: احجز أو حجز يومي أو اطبع")
+                    say(chat, "✅ اتحفظت. اختار من الأزرار:")
             else:
-                say(chat, "الرقم القومي لازم يكون 14 رقم. جرب تاني.")
+                say(chat, "الرقم القومي لازم يكون 14 رقم. جرب تاني.", with_buttons=False)
             continue
 
         if "الغاء حجز" in text or "إلغاء حجز" in text or "الغاء الحجز" in text or "إلغاء الحجز" in text:
-            store[chat] = {**user, "auto_book": False}
-            changed = True
-            say(chat, "🛑 تم إيقاف الحجز اليومي التلقائي. لو حبيت ترجعه ابعت: حجز يومي")
+            if handle_action("stop_auto", chat, user, store, jobs):
+                changed = True
         elif "حجز يومي" in text or "احجز كل يوم" in text:
-            if user.get("id"):
-                store[chat] = {**user, "auto_book": True}
+            if handle_action("auto_book", chat, user, store, jobs):
                 changed = True
-                jobs[chat] = "auto_book"
-                say(chat, "🔁 تمام ✅ تم تفعيل الحجز اليومي التلقائي، وهبدأ أحجزلك وابعتلك الإيصال دلوقتي.")
-            else:
-                store[chat] = {**user, "pending": "auto_book"}
+        elif "احجز" in text:
+            if handle_action("book", chat, user, store, jobs):
                 changed = True
-                say(chat, ASK)
-        elif "احجز" in text or "اطبع" in text:
-            act = "book" if "احجز" in text else "print"
-            if user.get("id"):
-                jobs[chat] = act
-                say(chat, "تمام ✅ في الدور، هيجيلك الإيصال قريب ،استغل الوقت يا صديقي وصلِّ على النبي")
-            else:
-                store[chat] = {**user, "pending": act}
+        elif "اطبع" in text:
+            if handle_action("print", chat, user, store, jobs):
                 changed = True
-                say(chat, ASK)
         elif "تغيير" in text:
-            store[chat] = {**user, "pending": "change"}
-            changed = True
-            say(chat, ASK)
+            if handle_action("change", chat, user, store, jobs):
+                changed = True
         elif "مسح" in text:
-            store.pop(chat, None)
-            changed = True
-            say(chat, "🗑 اتمسحت بياناتك.")
+            if handle_action("delete", chat, user, store, jobs):
+                changed = True
         else:
             say(chat, HELP)
 
@@ -230,7 +293,7 @@ def run():
         try:
             shot = asyncio.run(run_booking(user["id"], user["pw"], mode))
             if shot is None:
-                say(chat, "❌ الرقم القومي أو كلمة المرور غلط. ابعت: تغيير")
+                say(chat, "❌ الرقم القومي أو كلمة المرور غلط. اضغط: تغيير")
             else:
                 caption = "🧾 إيصال الغد (حجز يومي تلقائي)" if mode == "auto_book" else "🧾 إيصال الغد"
                 requests.post(f"{API}/sendPhoto",
