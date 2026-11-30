@@ -140,8 +140,15 @@ async def run_booking(nid, pw, mode):
             await page.goto(os.environ["LOGIN_URL"])
             await page.get_by_placeholder("الرقم القومي").fill(nid)
             await page.get_by_placeholder("كلمة المرور").fill(pw)
-            await page.get_by_text("تسجيل الدخول").last.click()
+
+            login_btn = page.locator(
+                "button:has-text('تسجيل الدخول'), "
+                "input[type='submit'][value*='تسجيل الدخول'], "
+                "input[type='button'][value*='تسجيل الدخول']"
+            ).last
+            await login_btn.click()
             await page.wait_for_load_state("networkidle")
+
             if await page.get_by_text("تسجيل الخروج").count() == 0:
                 return None  # بيانات غلط
 
@@ -195,4 +202,4 @@ def run():
 
 if __name__ == "__main__":
     check() if sys.argv[1] == "check" else run()
-      
+            
