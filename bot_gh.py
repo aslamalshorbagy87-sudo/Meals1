@@ -5,7 +5,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 
 import requests
 from cryptography.fernet import Fernet
@@ -14,10 +14,14 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 DATA_REPO = os.environ.get("DATA_REPO", "")   # مثال: username/meals-data (ريبو Private)
 DATA_PAT = os.environ.get("DATA_PAT", "")
-FERNET = Fernet(base64.urlsafe_b64encode(
-    hashlib.sha256(os.environ.get("ENC_KEY", "x").encode()).digest()))
+FERNET = Fernet(
+    base64.urlsafe_b64encode(
+        hashlib.sha256(os.environ.get("ENC_KEY", "x").encode()).digest()
+    )
+)
 
 CAIRO_TZ = timezone(timedelta(hours=2))
+MAX_CONCURRENCY = int(os.environ.get("MAX_CONCURRENCY", "3"))
 
 KEYBOARD = {
     "inline_keyboard": [
@@ -36,91 +40,133 @@ KEYBOARD = {
     ]
 }
 
-HELP = ("أهلاً 👋 اختار من الأزرار أو ابعتلي:\n"
-        "• احجز ← يحجز الإفطار والغداء والعشاء لبكرة ويبعتلك سكرين شوت الإيصال\n"
-        "• حجز يومي ← يحجزلك ويبعتلك الإيصال كل يوم تلقائياً لحد ما تبعت: الغاء حجز\n"
-        "• الغاء حجز ← يوقف الحجز اليومي التلقائي\n"
-        "• اطبع ← يطبع إيصال الغد بس\n"
-        "• تغيير ← لتغيير الرقم القومي أو كلمة المرور\n"
-        "• مسح ← يمسح بياناتك\n\n"
-        "⏱ الرد بيتأخر من 5 لـ 15 دقيقة.")
-ASK = ("ابعت الرقم القومي (14 رقم) وكلمة المرور في رسالة واحدة، كل واحد في سطر:\n\n"
-       "الرقم القومي\nكلمة المرور\n\n"
-       "هتتمسح رسالتك تلقائياً، وبياناتك بتتحفظ مشفرة ومسألكش تاني.")
+HELP = (
+    "أهلاً 👋 اختار من الأزرار أو ابعتلي:\n"
+    "• احجز ← يحجز الإفطار والغداء والعشاء لبكرة ويبعتلك سكرين شوت الإيصال\n"
+    "• حجز يومي ← يحجزلك ويبعتلك الإيصال كل يوم تلقائياً لحد ما تبعت: الغاء حجز\n"
+    "• الغاء حجز ← يوقف الحجز اليومي التلقائي\n"
+    "• اطبع ← يطبع إيصال الغد بس\n"
+    "• تغيير ← لتغيير الرقم القومي أو كلمة المرور\n"
+    "• مسح ← يمسح بياناتك\n\n"
+    "⚡ تم تحسين السرعة؛ لو شغال على GitHub Actions تأكد من تقليل فواصل الـ cron."
+)
+
+ASK = (
+    "ابعت الرقم القومي (14 رقم) وكلمة المرور في رسالة واحدة، كل واحد في سطر:\n\n"
+    "الرقم القومي\nكلمة المرور\n\n"
+    "هتتمسح رسالتك تلقائياً، وبياناتك بتتحفظ مشفرة ومسألكش تاني."
+)
+
+HTTP = requests.Session()
 
 
 def tg(method, **kw):
-    return requests.post(f"{API}/{method}", data=kw, timeout=60).json()
+    try:
+        return HTTP.post(f"{API}/{method}", data=kw, timeout=30).json()
+    except Exception:
+        return {}
+
+
+def typing(chat, action="typing"):
+    tg("sendChatAction", chat_id=chat, action=action)
 
 
 def say(chat, text, with_buttons=True):
     payload = {"chat_id": chat, "text": text}
     if with_buttons:
-        payload["reply_markup"] = json.dumps(KEYBOARD)
+        payload["reply_markup"] = json.dumps(KEYBOARD, ensure_ascii=False)
     tg("sendMessage", **payload)
 
 
 def _gh(method, body=None):
-    return requests.request(
-        method, f"https://api.github.com/repos/{DATA_REPO}/contents/users.bin",
-        headers={"Authorization": f"Bearer {DATA_PAT}",
-                 "Accept": "application/vnd.github+json"},
-        json=body, timeout=30)
+    return HTTP.request(
+        method,
+        f"https://api.github.com/repos/{DATA_REPO}/contents/users.bin",
+        headers={
+            "Authorization": f"Bearer {DATA_PAT}",
+            "Accept": "application/vnd.github+json",
+        },
+        json=body,
+        timeout=20,
+    )
 
 
 def load_store():
+    if not DATA_REPO or not DATA_PAT:
+        return {}, None
     r = _gh("GET")
     if r.status_code == 404:
         return {}, None
     r.raise_for_status()
     j = r.json()
-    return json.loads(FERNET.decrypt(base64.b64decode(j["content"]))), j["sha"]
+    raw = json.loads(FERNET.decrypt(base64.b64decode(j["content"])))
+    return raw, j["sha"]
 
 
 def save_store(data, sha):
-    body = {"message": "update",
-            "content": base64.b64encode(FERNET.encrypt(json.dumps(data).encode())).decode()}
+    if not DATA_REPO or not DATA_PAT:
+        return None
+    body = {
+        "message": "update",
+        "content": base64.b64encode(
+            FERNET.encrypt(json.dumps(data, ensure_ascii=False).encode())
+        ).decode(),
+    }
     if sha:
         body["sha"] = sha
-    _gh("PUT", body).raise_for_status()
+    resp = _gh("PUT", body)
+    resp.raise_for_status()
+    return resp.json().get("content", {}).get("sha") or sha
 
 
 def today_str():
     return datetime.now(CAIRO_TZ).strftime("%Y-%m-%d")
 
 
+def normalize_ar(text: str) -> str:
+    return text.replace("إ", "ا").replace("أ", "ا").replace("آ", "ا").strip()
+
+
 def handle_action(action, chat, user, store, jobs):
     changed = False
 
     if action == "stop_auto":
-        store[chat] = {**user, "auto_book": False}
-        changed = True
+        if user.get("auto_book") is not False:
+            store[chat] = {**user, "auto_book": False}
+            changed = True
         say(chat, "🛑 تم إيقاف الحجز اليومي التلقائي. لو حبيت ترجعه اضغط: حجز يومي")
+
     elif action == "auto_book":
         if user.get("id"):
             store[chat] = {**user, "auto_book": True}
             changed = True
             jobs[chat] = "auto_book"
-            say(chat, "🔁 تمام ✅ تم تفعيل الحجز اليومي التلقائي، وهبدأ أحجزلك وابعتلك الإيصال دلوقتي.")
+            typing(chat, "upload_photo")
+            say(chat, "🔁 تمام ✅ تم تفعيل الحجز اليومي التلقائي، وجاري التنفيذ الآن.")
         else:
             store[chat] = {**user, "pending": "auto_book"}
             changed = True
             say(chat, ASK, with_buttons=False)
+
     elif action in ("book", "print"):
         if user.get("id"):
             jobs[chat] = action
-            say(chat, "تمام ✅ في الدور، هيجيلك الإيصال قريب ،استغل الوقت يا صديقي وصلِّ على النبي")
+            typing(chat, "upload_photo")
+            say(chat, "تمام ✅ في الدور، هيجيلك الإيصال قريب؛ استغل الوقت وصلِّ على النبي ﷺ")
         else:
             store[chat] = {**user, "pending": action}
             changed = True
             say(chat, ASK, with_buttons=False)
+
     elif action == "change":
         store[chat] = {**user, "pending": "change"}
         changed = True
         say(chat, ASK, with_buttons=False)
+
     elif action == "delete":
-        store.pop(chat, None)
-        changed = True
+        if chat in store:
+            store.pop(chat, None)
+            changed = True
         say(chat, "🗑 اتمسحت بياناتك.")
 
     return changed
@@ -128,7 +174,7 @@ def handle_action(action, chat, user, store, jobs):
 
 def check():
     store, sha = load_store()
-    updates = tg("getUpdates", timeout=0).get("result", [])
+    updates = tg("getUpdates", timeout=0, allowed_updates=["message", "callback_query"]).get("result", [])
     jobs, changed, last = {}, False, None
 
     for u in updates:
@@ -153,8 +199,9 @@ def check():
         if not m or m.get("chat", {}).get("type") != "private":
             continue
         chat = str(m["chat"]["id"])
-        text = (m.get("text") or "").strip()
-        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        raw_text = (m.get("text") or "").strip()
+        text = normalize_ar(raw_text)
+        lines = [l.strip() for l in raw_text.splitlines() if l.strip()]
         user = store.get(chat, {})
 
         if len(lines) == 2 and user.get("pending"):
@@ -171,6 +218,7 @@ def check():
                     if pending == "auto_book":
                         store[chat]["auto_book"] = True
                     jobs[chat] = pending
+                    typing(chat, "upload_photo")
                     say(chat, "✅ اتحفظت بياناتك وجاري التنفيذ دلوقتي.")
                 else:
                     say(chat, "✅ اتحفظت. اختار من الأزرار:")
@@ -178,7 +226,7 @@ def check():
                 say(chat, "الرقم القومي لازم يكون 14 رقم. جرب تاني.", with_buttons=False)
             continue
 
-        if "الغاء حجز" in text or "إلغاء حجز" in text or "الغاء الحجز" in text or "إلغاء الحجز" in text:
+        if "الغاء حجز" in text:
             if handle_action("stop_auto", chat, user, store, jobs):
                 changed = True
         elif "حجز يومي" in text or "احجز كل يوم" in text:
@@ -210,126 +258,180 @@ def check():
     if last is not None:
         tg("getUpdates", offset=last + 1, timeout=0)
 
-    with open("jobs.json", "w") as f:
-        json.dump(jobs, f)
+    with open("jobs.json", "w", encoding="utf-8") as f:
+        json.dump(jobs, f, ensure_ascii=False)
+
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
-        with open(out, "a") as f:
+        with open(out, "a", encoding="utf-8") as f:
             f.write(f"has_work={'true' if jobs else 'false'}\n")
 
 
-async def safe_click(locator, timeout=15000):
+async def safe_click(locator, timeout=8000):
     target = locator.first
     await target.scroll_into_view_if_needed(timeout=timeout)
     try:
         await target.click(timeout=timeout)
     except Exception:
-        await target.click(force=True, timeout=10000)
+        await target.click(force=True, timeout=5000)
 
 
-async def run_booking(nid, pw, mode):
+async def _route_block_heavy_assets(route):
+    # نسد الصور والخطوط الثقيلة أثناء التنقل والحجز لتسريع التحميل
+    if route.request.resource_type in ("image", "media", "font"):
+        await route.abort()
+    else:
+        await route.continue_()
+
+
+async def run_booking(browser, nid, pw, mode):
+    ctx = await browser.new_context(
+        viewport={"width": 480, "height": 900},
+        device_scale_factor=2,
+    )
+    page = await ctx.new_page()
+    page.set_default_timeout(12000)
+
+    # حجب الموارد الثقيلة مبدئياً ثم السماح بالصور في صفحة الإيصال فقط
+    await page.route("**/*", _route_block_heavy_assets)
+
+    try:
+        await page.goto(os.environ["LOGIN_URL"], wait_until="domcontentloaded")
+        await page.get_by_placeholder("الرقم القومي").fill(nid)
+        await page.get_by_placeholder("كلمة المرور").fill(pw)
+
+        login_btn = (
+            page.locator("button", has_text="تسجيل الدخول")
+            .or_(page.locator("input[type='submit'][value*='تسجيل الدخول']"))
+            .or_(page.locator("input[type='button'][value*='تسجيل الدخول']"))
+        ).last
+        await safe_click(login_btn)
+        await page.get_by_text("تسجيل الخروج").first.wait_for(state="visible", timeout=10000)
+
+        if mode in ("book", "auto_book"):
+            await safe_click(page.get_by_text("حجز الوجبات").first)
+            boxes = page.locator("input[type=checkbox]")
+            count = await boxes.count()
+            for i in range(count):
+                box = boxes.nth(i)
+                if not await box.is_checked():
+                    await box.check()
+
+            save_btn = (
+                page.locator("button", has_text="تسجيل الحجز")
+                .or_(page.locator("input[type='submit'][value*='تسجيل الحجز']"))
+                .or_(page.locator("input[type='button'][value*='تسجيل الحجز']"))
+                .or_(page.locator("a", has_text="تسجيل الحجز"))
+                .or_(page.get_by_text("تسجيل الحجز", exact=True))
+            ).last
+            await safe_click(save_btn)
+            await page.wait_for_timeout(400)
+
+        # السماح بتحميل الصور قبل فتح إيصال الغد لضمان ظهور الباركود/الختم/الصورة إن وجدت
+        await page.unroute("**/*")
+
+        await safe_click(page.get_by_text("طباعة إيصال الحجز").first)
+        print_tomorrow = (
+            page.locator("button", has_text="طباعة إيصال الغد")
+            .or_(page.locator("a", has_text="طباعة إيصال الغد"))
+            .or_(page.locator("input[value*='طباعة إيصال الغد']"))
+            .or_(page.get_by_text("طباعة إيصال الغد"))
+        ).first
+        await print_tomorrow.wait_for(state="visible", timeout=10000)
+
+        pages_before = len(ctx.pages)
+        async with ctx.expect_page(timeout=4000) as new_page_info:
+            await safe_click(print_tomorrow)
+            try:
+                target_page = await new_page_info.value
+            except Exception:
+                target_page = ctx.pages[-1] if len(ctx.pages) > pages_before else page
+
+        await target_page.wait_for_load_state("domcontentloaded", timeout=10000)
+        try:
+            await target_page.wait_for_function(
+                "Array.from(document.images).every(i => i.complete)", timeout=4000
+            )
+        except Exception:
+            pass
+        await target_page.wait_for_timeout(500)
+        return await target_page.screenshot(full_page=True)
+    except Exception as exc:
+        if "تسجيل الخروج" not in await page.content():
+            return None
+        raise exc
+    finally:
+        await ctx.close()
+
+
+async def _process_jobs(jobs, store, today):
     from playwright.async_api import async_playwright
 
+    sem = asyncio.Semaphore(MAX_CONCURRENCY)
+    changed_chats = []
+
     async with async_playwright() as p:
-        browser = await p.chromium.launch(args=["--no-sandbox"])
-        ctx = await browser.new_context(viewport={"width": 480, "height": 900},
-                                        device_scale_factor=2)
-        page = await ctx.new_page()
-        page.set_default_timeout(25000)
-        try:
-            await page.goto(os.environ["LOGIN_URL"], wait_until="domcontentloaded")
-            await page.get_by_placeholder("الرقم القومي").fill(nid)
-            await page.get_by_placeholder("كلمة المرور").fill(pw)
+        browser = await p.chromium.launch(
+            args=[
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--no-zygote",
+            ]
+        )
 
-            login_btn = (
-                page.locator("button", has_text="تسجيل الدخول")
-                .or_(page.locator("input[type='submit'][value*='تسجيل الدخول']"))
-                .or_(page.locator("input[type='button'][value*='تسجيل الدخول']"))
-            ).last
-            await safe_click(login_btn)
-            await page.wait_for_load_state("networkidle")
+        async def worker(chat, mode):
+            user = store.get(chat, {})
+            if not user.get("id"):
+                return
+            async with sem:
+                try:
+                    typing(chat, "upload_photo")
+                    shot = await run_booking(browser, user["id"], user["pw"], mode)
+                    if shot is None:
+                        say(chat, "❌ الرقم القومي أو كلمة المرور غلط. اضغط: تغيير")
+                        return
 
-            if await page.get_by_text("تسجيل الخروج").count() == 0:
-                return None
+                    caption = (
+                        "🧾 إيصال الغد (حجز يومي تلقائي)"
+                        if mode == "auto_book"
+                        else "🧾 إيصال الغد"
+                    )
+                    HTTP.post(
+                        f"{API}/sendPhoto",
+                        data={"chat_id": chat, "caption": caption},
+                        files={"photo": ("receipt.png", shot)},
+                        timeout=30,
+                    )
+                    if mode == "auto_book" and user.get("last_auto_date") != today:
+                        changed_chats.append(chat)
+                except Exception as e:
+                    say(chat, f"❌ فشل: {str(e).splitlines()[0][:200]}")
+                    print(f"job failed for {chat}: {e}")
 
-            if mode in ("book", "auto_book"):
-                await safe_click(page.get_by_text("حجز الوجبات").first)
-                await page.wait_for_load_state("networkidle")
-                boxes = page.locator("input[type=checkbox]")
-                for i in range(await boxes.count()):
-                    box = boxes.nth(i)
-                    if not await box.is_checked():
-                        await box.check()
+        await asyncio.gather(*(worker(chat, mode) for chat, mode in jobs.items()))
+        await browser.close()
 
-                save_btn = (
-                    page.locator("button", has_text="تسجيل الحجز")
-                    .or_(page.locator("input[type='submit'][value*='تسجيل الحجز']"))
-                    .or_(page.locator("input[type='button'][value*='تسجيل الحجز']"))
-                    .or_(page.locator("a", has_text="تسجيل الحجز"))
-                    .or_(page.get_by_text("تسجيل الحجز", exact=True))
-                ).last
-                await safe_click(save_btn)
-                await page.wait_for_load_state("networkidle")
-
-            await safe_click(page.get_by_text("طباعة إيصال الحجز").first)
-            await page.wait_for_load_state("networkidle")
-
-            print_tomorrow = (
-                page.locator("button", has_text="طباعة إيصال الغد")
-                .or_(page.locator("a", has_text="طباعة إيصال الغد"))
-                .or_(page.locator("input[value*='طباعة إيصال الغد']"))
-                .or_(page.get_by_text("طباعة إيصال الغد"))
-            ).first
-
-            pages_before = len(ctx.pages)
-            await safe_click(print_tomorrow)
-            await page.wait_for_timeout(2000)
-
-            last = ctx.pages[-1] if len(ctx.pages) > pages_before else page
-            await last.wait_for_load_state("networkidle")
-            try:
-                await last.wait_for_function(
-                    "Array.from(document.images).every(i => i.complete)", timeout=10000)
-            except Exception:
-                pass
-            await last.wait_for_timeout(2000)
-            return await last.screenshot(full_page=True)
-        finally:
-            await browser.close()
+    return changed_chats
 
 
 def run():
     store, sha = load_store()
-    with open("jobs.json") as f:
+    with open("jobs.json", encoding="utf-8") as f:
         jobs = json.load(f)
 
+    if not jobs:
+        return
+
     today = today_str()
-    store_changed = False
+    changed_chats = asyncio.run(_process_jobs(jobs, store, today))
 
-    for chat, mode in jobs.items():
-        user = store.get(chat, {})
-        if not user.get("id"):
-            continue
-        try:
-            shot = asyncio.run(run_booking(user["id"], user["pw"], mode))
-            if shot is None:
-                say(chat, "❌ الرقم القومي أو كلمة المرور غلط. اضغط: تغيير")
-            else:
-                caption = "🧾 إيصال الغد (حجز يومي تلقائي)" if mode == "auto_book" else "🧾 إيصال الغد"
-                requests.post(f"{API}/sendPhoto",
-                              data={"chat_id": chat, "caption": caption},
-                              files={"photo": ("receipt.png", shot)}, timeout=60)
-                if mode == "auto_book" and user.get("last_auto_date") != today:
-                    store[chat] = {**user, "last_auto_date": today}
-                    store_changed = True
-        except Exception as e:
-            say(chat, f"❌ فشل: {str(e).splitlines()[0][:200]}")
-            print("job failed")
-
-    if store_changed:
+    if changed_chats:
+        for chat in changed_chats:
+            store[chat] = {**store[chat], "last_auto_date": today}
         save_store(store, sha)
 
 
 if __name__ == "__main__":
-    check() if sys.argv[1] == "check" else run()
-                    
+    check() if (len(sys.argv) > 1 and sys.argv[1] == "check") else run()
+        
