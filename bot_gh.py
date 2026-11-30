@@ -49,7 +49,6 @@ ASK = ("ابعت الرقم القومي (14 رقم) وكلمة المرور ف�
        "هتتمسح رسالتك تلقائياً، وبياناتك بتتحفظ مشفرة ومسألكش تاني.")
 
 
-# ---------- تيليجرام ----------
 def tg(method, **kw):
     return requests.post(f"{API}/{method}", data=kw, timeout=60).json()
 
@@ -61,7 +60,6 @@ def say(chat, text, with_buttons=True):
     tg("sendMessage", **payload)
 
 
-# ---------- تخزين مشفر في ريبو Private ----------
 def _gh(method, body=None):
     return requests.request(
         method, f"https://api.github.com/repos/{DATA_REPO}/contents/users.bin",
@@ -128,7 +126,6 @@ def handle_action(action, chat, user, store, jobs):
     return changed
 
 
-# ---------- الخطوة 1: قراءة الرسائل والأزرار ----------
 def check():
     store, sha = load_store()
     updates = tg("getUpdates", timeout=0).get("result", [])
@@ -137,7 +134,6 @@ def check():
     for u in updates:
         last = u["update_id"]
 
-        # ضغط على زر (Callback Query)
         cq = u.get("callback_query")
         if cq:
             tg("answerCallbackQuery", callback_query_id=cq["id"])
@@ -153,7 +149,6 @@ def check():
                     changed = True
             continue
 
-        # رسالة نصية عادية
         m = u.get("message")
         if not m or m.get("chat", {}).get("type") != "private":
             continue
@@ -162,7 +157,6 @@ def check():
         lines = [l.strip() for l in text.splitlines() if l.strip()]
         user = store.get(chat, {})
 
-        # رسالة بيانات الدخول
         if len(lines) == 2 and user.get("pending"):
             if re.fullmatch(r"\d{14}", lines[0]):
                 tg("deleteMessage", chat_id=chat, message_id=m["message_id"])
@@ -205,7 +199,6 @@ def check():
         else:
             say(chat, HELP)
 
-    # إضافة المهام اليومية التلقائية للمستخدمين المفعلين (مرة واحدة في اليوم)
     today = today_str()
     for chat, user in store.items():
         if user.get("auto_book") and user.get("id") and user.get("last_auto_date") != today:
@@ -215,7 +208,7 @@ def check():
     if changed:
         save_store(store, sha)
     if last is not None:
-        tg("getUpdates", offset=last + 1, timeout=0)  # علّم الرسائل إنها اتقرت
+        tg("getUpdates", offset=last + 1, timeout=0)
 
     with open("jobs.json", "w") as f:
         json.dump(jobs, f)
@@ -225,7 +218,14 @@ def check():
             f.write(f"has_work={'true' if jobs else 'false'}\n")
 
 
-# ---------- الخطوة 2: التنفيذ بمتصفح حقيقي ----------
+async def safe_click(locator, timeout=15000):
+    await locator.scroll_into_view_if_needed(timeout=timeout)
+    try:
+        await locator.click(timeout=timeout)
+    except Exception:
+        await locator.click(force=True, timeout=10000)
+
+
 async def run_booking(nid, pw, mode):
     from playwright.async_api import async_playwright
 
@@ -245,27 +245,32 @@ async def run_booking(nid, pw, mode):
                 "input[type='submit'][value*='تسجيل الدخول'], "
                 "input[type='button'][value*='تسجيل الدخول']"
             ).last
-            await login_btn.click()
-            await page.wait_for_load_state("domcontentloaded")
-            await page.get_by_text("تسجيل الخروج").wait_for(state="visible", timeout=20000)
+            await safe_click(login_btn)
+            await page.wait_for_load_state("networkidle")
+
+            if await page.get_by_text("تسجيل الخروج").count() == 0:
+                return None
 
             if mode in ("book", "auto_book"):
-                await page.get_by_text("حجز الوجبات").first.click()
-                await page.wait_for_load_state("domcontentloaded")
+                await safe_click(page.get_by_text("حجز الوجبات").first)
+                await page.wait_for_load_state("networkidle")
                 boxes = page.locator("input[type=checkbox]")
                 for i in range(await boxes.count()):
-                    await boxes.nth(i).check()
+                    box = boxes.nth(i)
+                    if not await box.is_checked():
+                        await box.check()
                 save_btn = page.locator(
                     "button:has-text('تسجيل الحجز'), "
                     "input[type='submit'][value*='تسجيل الحجز'], "
                     "input[type='button'][value*='تسجيل الحجز'], "
-                    "a:has-text('تسجيل الحجز')"
-                ).first
-                await save_btn.click()
-                await page.wait_for_load_state("domcontentloaded")
+                    "a:has-text('تسجيل الحجز'), "
+                    "text=تسجيل الحجز"
+                ).last
+                await safe_click(save_btn)
+                await page.wait_for_load_state("networkidle")
 
-            await page.get_by_text("طباعة إيصال الحجز").first.click()
-            await page.wait_for_load_state("domcontentloaded")
+            await safe_click(page.get_by_text("طباعة إيصال الحجز").first)
+            await page.wait_for_load_state("networkidle")
 
             print_tomorrow = page.locator(
                 "button:has-text('طباعة إيصال الغد'), "
@@ -273,20 +278,19 @@ async def run_booking(nid, pw, mode):
                 "input[value*='طباعة إيصال الغد'], "
                 "text=طباعة إيصال الغد"
             ).first
-            await print_tomorrow.wait_for(state="visible", timeout=20000)
 
             pages_before = len(ctx.pages)
-            await print_tomorrow.click()
+            await safe_click(print_tomorrow)
             await page.wait_for_timeout(2000)
 
             last = ctx.pages[-1] if len(ctx.pages) > pages_before else page
-            await last.wait_for_load_state("domcontentloaded")
+            await last.wait_for_load_state("networkidle")
             try:
                 await last.wait_for_function(
                     "Array.from(document.images).every(i => i.complete)", timeout=10000)
             except Exception:
                 pass
-            await last.wait_for_timeout(2000)  # وقت لرسم QR
+            await last.wait_for_timeout(2000)
             return await last.screenshot(full_page=True)
         finally:
             await browser.close()
@@ -318,7 +322,7 @@ def run():
                     store_changed = True
         except Exception as e:
             say(chat, f"❌ فشل: {str(e).splitlines()[0][:200]}")
-            print("job failed")  # من غير تفاصيل عشان اللوجز عامة
+            print("job failed")
 
     if store_changed:
         save_store(store, sha)
@@ -326,4 +330,3 @@ def run():
 
 if __name__ == "__main__":
     check() if sys.argv[1] == "check" else run()
-                
