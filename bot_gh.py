@@ -352,21 +352,23 @@ async def run_booking(browser, nid, pw, mode):
         await print_tomorrow.wait_for(state="visible", timeout=10000)
 
         pages_before = len(ctx.pages)
-        async with ctx.expect_page(timeout=4000) as new_page_info:
-            await safe_click(print_tomorrow)
-            try:
-                target_page = await new_page_info.value
-            except Exception:
-                target_page = ctx.pages[-1] if len(ctx.pages) > pages_before else page
+        await safe_click(print_tomorrow)
+        await page.wait_for_timeout(1500)
 
-        await target_page.wait_for_load_state("domcontentloaded", timeout=10000)
+        target_page = ctx.pages[-1] if len(ctx.pages) > pages_before else page
+        try:
+            await target_page.wait_for_load_state("domcontentloaded", timeout=10000)
+        except Exception:
+            pass
+
         try:
             await target_page.wait_for_function(
-                "Array.from(document.images).every(i => i.complete)", timeout=4000
+                "Array.from(document.images).every(i => i.complete)", timeout=6000
             )
         except Exception:
             pass
-        await target_page.wait_for_timeout(500)
+
+        await target_page.wait_for_timeout(800)
         return await target_page.screenshot(full_page=True)
     except Exception as exc:
         if "تسجيل الخروج" not in await page.content():
@@ -446,4 +448,4 @@ def run():
 
 if __name__ == "__main__":
     check() if (len(sys.argv) > 1 and sys.argv[1] == "check") else run()
-    
+                                 
