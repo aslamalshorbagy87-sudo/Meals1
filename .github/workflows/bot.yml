@@ -1,0 +1,39 @@
+name: بوت الحجز
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: meals-bot
+  cancel-in-progress: false
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests cryptography playwright
+      - id: check
+        run: python bot_gh.py check
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          ENC_KEY: ${{ secrets.ENC_KEY }}
+          DATA_REPO: ${{ secrets.DATA_REPO }}
+          DATA_PAT: ${{ secrets.DATA_PAT }}
+      - if: steps.check.outputs.has_work == 'true'
+        run: playwright install --with-deps chromium
+      - if: steps.check.outputs.has_work == 'true'
+        run: python bot_gh.py run
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          ENC_KEY: ${{ secrets.ENC_KEY }}
+          DATA_REPO: ${{ secrets.DATA_REPO }}
+          DATA_PAT: ${{ secrets.DATA_PAT }}
+          LOGIN_URL: ${{ secrets.LOGIN_URL }}
+          
